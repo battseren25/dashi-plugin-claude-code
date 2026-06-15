@@ -135,6 +135,21 @@ export function assertAllowedChat(
   policy?: MultichatPolicy,
 ): void {
   if (policy !== undefined) {
+    // DM fallback (2026-06-15): inbound gateDm authorises DMs via
+    // config.allowed_chat_ids (lines 102-113 above); handlers.ts:452 routes
+    // DMs through the legacy notify path even when multichat is enabled, so
+    // the master session OWES a reply via the channel reply-tool. The H4
+    // fix (2026-05-23) made policy the single source of truth for outbound
+    // and silently broke DM replies — a DM cannot be placed in policy.chats
+    // cleanly because ChatPolicySchema requires persona_file/handoff_file/
+    // idle_ttl_ms, which are group-spawn fields with no meaning for a DM
+    // that runs in the master session. Mirror the inbound contract: if the
+    // chat is in legacy config.allowed_chat_ids, allow outbound regardless
+    // of policy. This restores symmetry between inbound and outbound without
+    // re-introducing the dual-allowlist edge cases H4 was guarding against
+    // (groups still go through the policy path below; only the DM-shaped
+    // intersection of "legacy-allowed AND not-in-policy.chats" is widened).
+    if (toStringSet(config.allowed_chat_ids).has(chatId)) return
     // Multichat mode — policy.allowlist.chats is authoritative. The
     // chat must ALSO be present in policy.chats; without a chat-policy
     // entry the spawn-side guard (C3) would refuse to launch a tmux
