@@ -9,6 +9,35 @@ import {
   type GateInput,
 } from '../../src/telegram/gate.js'
 import type { AppConfig } from '../../src/config.js'
+import type { MultichatPolicy } from '../../src/chats/policy-loader.js'
+
+function makeGroupOnlyPolicy(): MultichatPolicy {
+  // DM-asymmetry regression fixture: a realistic multichat policy that
+  // covers a single group and intentionally OMITS a per-chat entry for the
+  // operator's DM. This is the shape `chats/policy.yaml` takes in real
+  // deployments — DMs are not first-class in ChatPolicySchema (no
+  // persona_file/handoff_file semantics for the master session), so the
+  // only honest place to authorise a DM reply is legacy config.
+  return {
+    version: 1,
+    allowlist: { chats: ['-1003931054803', '164795011'], users: ['164795011'] },
+    mention_allowlist: ['164795011'],
+    chats: {
+      '-1003931054803': {
+        mode: 'public',
+        streaming: 'off',
+        tmux_mirror: false,
+        edit_message_progress: false,
+        delivery: 'final_only',
+        persona_file: 'chats/-1003931054803/persona.md',
+        handoff_file: 'core/hot/handoff.md',
+        system_reminder: 'group reminder',
+        idle_ttl_ms: 1_800_000,
+        max_queue_depth: 1,
+      },
+    },
+  } as unknown as MultichatPolicy
+}
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -156,5 +185,55 @@ describe('assertAllowedChat', () => {
     const config = makeConfig({ allowed_chat_ids: [164795011, '777'] })
     expect(() => assertAllowedChat('164795011', config)).not.toThrow()
     expect(() => assertAllowedChat('777', config)).not.toThrow()
+  })
+})
+
+describe('assertAllowedChat — multichat DM fallback (regression for H4)', () => {
+  // Background: handlers.ts:452 routes DMs through the legacy notify path
+  // even when multichat is enabled, so the master session must be able to
+  // reply to a DM via the channel reply-tool. Before this fix, H4 made
+  // policy the single source of truth for outbound and silently broke DM
+  // replies — operators saw the bot "go silent" after enabling multichat.
+  test('DM allowed by legacy config passes outbound even when absent from policy.chats', () => {
+    // 164795011 is a DM (chatId == userId in Telegram DMs). It is present
+    // in config.allowed_chat_ids (the inbound DM contract — gateDm at
+    // gate.ts:102-113) and in policy.allowlist.chats, but DELIBERATELY
+    // absent from policy.chats. Before the fix this threw
+    // "no policy.chats entry — outbound refused"; after the fix it must
+    // pass via the legacy config fallback.
+    const config = makeConfig()
+    const policy = makeGroupOnlyPolicy()
+    expect(() => assertAllowedChat('164795011', config, policy)).not.toThrow()
+  })
+
+  test('group chat with policy.chats entry still passes (unchanged behaviour)', () => {
+    // Groups remain authoritatively governed by policy: presence in BOTH
+    // policy.allowlist.chats AND policy.chats keeps the H4 invariant.
+    const config = makeConfig()
+    const policy = makeGroupOnlyPolicy()
+    expect(() => assertAllowedChat('-1003931054803', config, policy)).not.toThrow()
+  })
+
+  test('unknown chat still rejected when in neither config nor policy', () => {
+    // Fail-closed: the DM fallback widens authorisation only for chats the
+    // operator already trusts via config.allowed_chat_ids. An arbitrary
+    // chat with no entry anywhere must still be refused.
+    const config = makeConfig()
+    const policy = makeGroupOnlyPolicy()
+    expect(() => assertAllowedChat('-999', config, policy)).toThrow(/not allowlisted/)
+  })
+
+  test('chat in policy.allowlist.chats but not in policy.chats and not in config is refused', () => {
+    // Tightens the fallback: the legacy config is the trust anchor for DMs,
+    // NOT policy.allowlist.chats alone. A chat only listed in
+    // policy.allowlist.chats (but with no per-chat entry and not in
+    // legacy config) must still fail — otherwise we re-introduce the
+    // dual-allowlist edge case H4 was guarding against.
+    const config = makeConfig({ allowed_chat_ids: [164795011] })
+    const policy = makeGroupOnlyPolicy()
+    // 999000 is in policy.allowlist.chats nowhere; craft one that IS in
+    // allowlist but not policy.chats nor config.
+    const stranger = { ...policy, allowlist: { ...policy.allowlist, chats: [...policy.allowlist.chats, '888'] } }
+    expect(() => assertAllowedChat('888', config, stranger)).toThrow(/policy\.chats entry/)
   })
 })
