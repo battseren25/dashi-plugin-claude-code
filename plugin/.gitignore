@@ -12,6 +12,13 @@ bun.lock
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+._*
+__pycache__/
+*.pyc
+.DS_Store
+*.bak
+*.bak-*
+.claude/
 # Ignore runtime state directories (e.g. plugin/state/ created when a dev runs
 # the plugin in-place), but NOT the source directory plugin/src/state/.
 # Issue #7: the bare `state/` pattern recursively excluded the source tree's
